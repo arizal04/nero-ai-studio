@@ -1,0 +1,26 @@
+# NERO AI Studio — konfigurasi Cloudflare Worker router
+# Contoh tanpa rahasia. Rahasia diatur dengan `wrangler secret put`, bukan di file ini.
+
+name = "nero-ai-studio-router"
+main = "src/index.js"
+compatibility_date = "2026-12-30"
+
+# Binding D1. Ganti database_id dengan id dari `wrangler d1 create nero-ai-studio`.
+[[d1_databases]]
+binding = "DB"
+database_name = "nero-ai-studio"
+database_id = "GANTI_DENGAN_DATABASE_ID_DARI_WRANGLER_D1_CREATE"
+migrations_dir = "migrations"
+
+[vars]
+# Lease tugas dalam detik: pekerja harus heartbeat sebelum lease habis.
+LEASE_SECONDS = "300"
+# Pekerja dianggap online bila terlihat dalam jendela ini (detik).
+ONLINE_WINDOW_SECONDS = "900"
+# Webhook Telegram nonaktif secara bawaan. Aktifkan hanya setelah polling
+# Telegram lama dimatikan, agar tidak berebut update (tahap 4 arsitektur).
+TELEGRAM_WEBHOOK_ENABLED = "false"
+
+# Rahasia (atur dengan wrangler secret put, JANGAN tulis nilainya di sini):
+# - ADMIN_API_KEY_HASH   : hash SHA-256 API key admin (buat tugas + dashboard)
+# - TELEGRAM_BOT_TOKEN   : token bot Telegram, hanya bila webhook diaktifkan nanti
