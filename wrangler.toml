@@ -1,7 +1,7 @@
 # NERO AI Studio — konfigurasi Cloudflare Worker router
 # Contoh tanpa rahasia. Rahasia diatur dengan `wrangler secret put`, bukan di file ini.
 
-name = "nero-ai-studio-router"
+name = "nero-ai-studio"
 main = "index.js"
 compatibility_date = "2026-12-30"
 
@@ -9,7 +9,7 @@ compatibility_date = "2026-12-30"
 [[d1_databases]]
 binding = "DB"
 database_name = "nero-ai-studio"
-database_id = "GANTI_DENGAN_DATABASE_ID_DARI_WRANGLER_D1_CREATE"
+database_id = "0ae513ce-9cd5-4d32-be98-3548af451c0b"
 migrations_dir = "."
 
 [vars]
