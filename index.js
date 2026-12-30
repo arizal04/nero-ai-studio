@@ -512,6 +512,54 @@ async function handleLimitStatus(env, request, workerId) {
   return jsonResponse({ ok: true });
 }
 
+// GET /api/tasks/{task_id} — baca status dan hasil satu tugas (admin).
+// Dipakai aplikasi Android untuk memantau jawaban chat pekerja.
+// Hanya membaca; tidak mengubah perilaku endpoint lain.
+async function handleGetTask(env, request, taskId) {
+  if (!(await authenticateAdmin(env, request))) {
+    return errorResponse("unauthorized", 401);
+  }
+  const db = env.DB;
+  await releaseExpiredTasks(db);
+  const task = await db
+    .prepare(
+      `SELECT id, type, title, status, preferred_worker_id, worker_id,
+              attempt_count, max_attempts, created_at, updated_at, completed_at
+       FROM tasks WHERE id = ?`
+    )
+    .bind(taskId)
+    .first();
+  if (!task) return errorResponse("tugas tidak ditemukan", 404);
+  const row = await db
+    .prepare(
+      `SELECT worker_id, attempt_id, status, result_json, error_message, created_at
+       FROM task_results WHERE task_id = ?
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .bind(taskId)
+    .first();
+  let result = null;
+  if (row) {
+    let parsed = null;
+    if (row.result_json) {
+      try {
+        parsed = JSON.parse(row.result_json);
+      } catch {
+        parsed = row.result_json;
+      }
+    }
+    result = {
+      worker_id: row.worker_id,
+      attempt_id: row.attempt_id,
+      status: row.status,
+      result: parsed,
+      error_message: row.error_message,
+      created_at: row.created_at,
+    };
+  }
+  return jsonResponse({ task, result });
+}
+
 // GET /api/dashboard — status sampai 10 pekerja untuk dashboard.
 // Memerlukan API key admin agar status akun tidak terbuka untuk publik.
 async function handleDashboard(env, request) {
@@ -594,6 +642,14 @@ export default {
       }
       if (request.method === "POST" && path === "/api/tasks/claim") {
         return await handleClaim(env, request);
+      }
+      const getTaskMatch = path.match(/^\/api\/tasks\/([^/]+)$/);
+      if (request.method === "GET" && getTaskMatch) {
+        return await handleGetTask(
+          env,
+          request,
+          decodeURIComponent(getTaskMatch[1])
+        );
       }
       const resultMatch = path.match(/^\/api\/tasks\/([^/]+)\/result$/);
       if (request.method === "POST" && resultMatch) {
