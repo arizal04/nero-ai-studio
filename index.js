@@ -378,16 +378,30 @@ async function createDiscussionTask(db, discussion, workerId, kind) {
   const agentIds = JSON.parse(discussion.agent_ids_json);
   const messages = await fetchDiscussionMessages(db, discussion.id, 50);
   const history = messages.map((m) => ({ sender: m.sender, content: m.content }));
-  const instruction =
-    kind === "kesimpulan"
+  const isGroupTask = discussion.mode === "tugas_grup";
+  const instruction = isGroupTask
+    ? kind === "kesimpulan"
+      ? "Kamu koordinator grup Worker. Semua peserta sudah membahas tugas pengguna. Baca topik dan seluruh pesan, lalu putuskan rencana akhir dan SATU pelaksana dari peserta. Tulis keputusan dan rencana singkat di grup. Baris TERAKHIR jawabanmu WAJIB persis berbentuk PELAKSANA: muse-x (ganti muse-x dengan id peserta terpilih, misalnya muse-2). Pelaksana akan menerima tugas eksekusi terpisah setelah keputusan ini. Kirim hasil dengan result berisi field reply berisi keputusanmu."
+      : kind === "eksekusi"
+        ? "Kamu pelaksana terpilih untuk tugas grup Worker ini. Baca tugas pengguna, diskusi tim, dan keputusan koordinator di riwayat pesan, lalu KERJAKAN tugasnya sekarang sesuai rencana. Setelah selesai, laporkan hasilnya langsung di grup: sebut bahwa kamu yang mengerjakan, hasil akhirnya, dan batasan atau hal yang perlu dinilai pengguna. Bila tugas butuh persetujuan, uang, pengiriman ke orang lain, atau tindakan berkonsekuensi lain, jangan lakukan; kirim status butuh_persetujuan. Kirim hasil dengan result berisi field reply berisi laporan hasilmu."
+        : kind === "revisi"
+          ? "Pengguna meminta revisi atas hasil tugas grup Worker ini. Baca riwayat pesan termasuk laporan sebelumnya dan pesan revisi terakhir, lalu kerjakan revisinya sekarang. Laporkan hasil revisi langsung di grup. Kirim hasil dengan result berisi field reply berisi laporan revisimu."
+          : kind === "pesan_admin"
+            ? "Admin mengirim pesan lanjutan dalam grup Worker. Baca riwayat pesan dan balas pesan admin terakhir. Kirim hasil dengan result berisi field reply berisi balasanmu."
+            : "Ini giliran bicaramu dalam grup Worker. Pengguna memberi tugas, tetapi tugas BELUM dieksekusi. Bahas ide dan cara terbaik mengerjakannya, kritik atau lengkapi pendapat rekan, pertimbangkan sisa limit, dan usulkan siapa pelaksana yang paling tepat beserta alasannya. Jangan mengklaim tugas sudah dikerjakan. Kirim hasil dengan result berisi field reply berisi pesan grupmu."
+    : kind === "kesimpulan"
       ? "Kamu koordinator diskusi grup ini. Baca topik dan seluruh pesan, lalu buat kesimpulan akhir yang jelas dan dapat ditindaklanjuti. Kirim hasil dengan result berisi field reply berisi kesimpulanmu."
       : kind === "pesan_admin"
         ? "Admin mengirim pesan lanjutan dalam diskusi grup ini. Baca riwayat pesan dan balas pesan admin terakhir. Kirim hasil dengan result berisi field reply berisi balasanmu."
         : "Ini giliran bicaramu dalam diskusi grup tim AI. Baca topik dan riwayat pesan, beri kontribusi yang menambah nilai, kritik atau lengkapi pendapat sebelumnya bila perlu, dan jangan mengulang persis. Kirim hasil dengan result berisi field reply berisi pesan grupmu.";
   const title =
     kind === "kesimpulan"
-      ? `Kesimpulan diskusi: ${discussion.topic}`
-      : `Diskusi grup: ${discussion.topic}`;
+      ? `${isGroupTask ? "Keputusan pelaksana" : "Kesimpulan diskusi"}: ${discussion.topic}`
+      : kind === "eksekusi"
+        ? `Eksekusi tugas grup: ${discussion.topic}`
+        : kind === "revisi"
+          ? `Revisi tugas grup: ${discussion.topic}`
+          : `Diskusi grup: ${discussion.topic}`;
   return await insertQueuedTask(db, {
     id: `task_${crypto.randomUUID()}`,
     type: "chat",
@@ -431,6 +445,12 @@ function extractDiscussionReply(body) {
   return "Selesai.";
 }
 
+function parseExecutor(reply, agentIds, fallbackId) {
+  const matches = [...String(reply).matchAll(/PELAKSANA:\s*(muse-\d+)/gi)];
+  const chosen = matches.length ? matches[matches.length - 1][1].toLowerCase() : null;
+  return chosen && agentIds.includes(chosen) ? chosen : fallbackId;
+}
+
 // Majukan diskusi setelah hasil tugas diskusi diterima. Dipanggil hanya
 // setelah hasil tercatat; idempotensi attempt di handleResult dan cek
 // pesan per task_id di sini mencegah pesan/giliran ganda.
@@ -459,9 +479,26 @@ async function handleDiscussionResult(db, task, worker, body, taskStatus) {
   if (task.kind === "kesimpulan") {
     if (body.status === "sukses") {
       await insertDiscussionMessage(db, discussion.id, "ORCHESTRATOR", worker.id, reply, "kesimpulan", task.id);
-      await updateDiscussionState(db, discussion, "selesai", discussion.turn_index, discussion.turns_completed, nowIso());
+      if (discussion.mode === "tugas_grup") {
+        const executorId = parseExecutor(reply, agentIds, discussion.coordinator_worker_id || agentIds[0]);
+        await createDiscussionTask(db, discussion, executorId, "eksekusi");
+        await updateDiscussionState(db, discussion, "dikerjakan", discussion.turn_index, discussion.turns_completed);
+      } else {
+        await updateDiscussionState(db, discussion, "selesai", discussion.turn_index, discussion.turns_completed, nowIso());
+      }
     } else if (taskStatus === "menyerah") {
       await insertDiscussionMessage(db, discussion.id, "ORCHESTRATOR", null, "Koordinator gagal membuat kesimpulan setelah beberapa percobaan.", "sistem", task.id);
+      await updateDiscussionState(db, discussion, "gagal", discussion.turn_index, discussion.turns_completed, nowIso());
+    }
+    return;
+  }
+
+  if (task.kind === "eksekusi" || task.kind === "revisi") {
+    if (body.status === "sukses") {
+      await insertDiscussionMessage(db, discussion.id, worker.display_name, worker.id, reply, "laporan", task.id);
+      await updateDiscussionState(db, discussion, "selesai", discussion.turn_index, discussion.turns_completed, nowIso());
+    } else if (taskStatus === "menyerah") {
+      await insertDiscussionMessage(db, discussion.id, "ORCHESTRATOR", null, `${worker.display_name} gagal menyelesaikan tugas setelah beberapa percobaan.`, "sistem", task.id);
       await updateDiscussionState(db, discussion, "gagal", discussion.turn_index, discussion.turns_completed, nowIso());
     }
     return;
@@ -904,7 +941,9 @@ async function handleCreateDiscussion(env, request) {
   const maxRounds = body.max_rounds ?? (agentIds ? agentIds.length : 1);
   if (!topic) return errorResponse("topic wajib diisi dan maksimal 2000 karakter");
   if (!agentIds) return errorResponse("agent_ids wajib berisi 1 sampai 10 agen unik");
-  if (mode !== "group") return errorResponse("mode yang didukung saat ini hanya group");
+  if (!["group", "tugas_grup"].includes(mode)) {
+    return errorResponse("mode yang didukung: group atau tugas_grup");
+  }
   if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_DISCUSSION_ROUNDS) {
     return errorResponse(`max_rounds harus bilangan bulat 1 sampai ${MAX_DISCUSSION_ROUNDS}`);
   }
@@ -1064,7 +1103,19 @@ async function handleDiscussionMessage(env, request, discussionId) {
   }
 
   await insertDiscussionMessage(db, discussionId, "ADMIN", null, content, "pesan_admin", null);
-  if (discussion.status === "selesai" || discussion.status === "gagal") {
+  if (discussion.mode === "tugas_grup" && /^PENILAIAN:\s*SESUAI/i.test(content)) {
+    await updateDiscussionState(db, discussion, "dinilai_sesuai", discussion.turn_index, discussion.turns_completed, discussion.completed_at);
+    return jsonResponse({ ok: true, status: "dinilai_sesuai", task_ids: [], target_worker_ids: [] }, 201);
+  }
+  if (discussion.mode === "tugas_grup" && /^REVISI:/i.test(content)) {
+    const prior = await fetchDiscussionMessages(db, discussionId, 200);
+    const lastReport = [...prior].reverse().find((m) => m.kind === "laporan" && m.sender_worker_id);
+    const executorId = targetIds?.[0] || lastReport?.sender_worker_id || discussion.coordinator_worker_id || agentIds[0];
+    const taskId = await createDiscussionTask(db, discussion, executorId, "revisi");
+    await updateDiscussionState(db, discussion, "perlu_revisi", discussion.turn_index, discussion.turns_completed);
+    return jsonResponse({ ok: true, status: "perlu_revisi", task_ids: [taskId], target_worker_ids: [executorId] }, 201);
+  }
+  if (discussion.status === "selesai" || discussion.status === "gagal" || discussion.status === "dinilai_sesuai") {
     await updateDiscussionState(db, discussion, "berjalan", discussion.turn_index, discussion.turns_completed);
     discussion.status = "berjalan";
     discussion.completed_at = null;
