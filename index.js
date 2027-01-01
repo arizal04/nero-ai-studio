@@ -1156,6 +1156,29 @@ async function handleGetMemory(env, request) {
   return jsonResponse({ memory });
 }
 
+// GET /api/workers/{id}/memory — baca memori bersama untuk pekerja.
+// Autentikasi sama seperti endpoint pekerja lain: x-api-key harus cocok
+// dengan hash pekerja di path. Baca-saja dan hanya scope "shared"
+// (owner kosong, seperti ditulis admin); scope lain tidak pernah bocor.
+// ?key=... untuk satu kunci, tanpa key untuk semua kunci bersama.
+async function handleGetWorkerMemory(env, request, workerId) {
+  const worker = await authenticateWorker(env.DB, request, workerId);
+  if (!worker) return errorResponse("unauthorized", 401);
+  await touchWorker(env.DB, workerId);
+  const url = new URL(request.url);
+  const key = url.searchParams.get("key");
+  const rows = await env.DB
+    .prepare(
+      `SELECT scope, owner_id, key, value, created_at, updated_at
+       FROM shared_memory WHERE scope = ? AND owner_id = ?
+       ORDER BY key ASC LIMIT ?`
+    )
+    .bind("shared", "", 100)
+    .all();
+  const memory = key ? rows.results.filter((row) => row.key === key) : rows.results;
+  return jsonResponse({ memory });
+}
+
 async function handlePutMemory(env, request) {
   if (!(await authenticateAdmin(env, request))) return errorResponse("unauthorized", 401);
   const body = await readJsonBody(request);
@@ -1303,6 +1326,14 @@ export default {
       const discussionMatch = path.match(/^\/api\/discussions\/([^/]+)$/);
       if (request.method === "GET" && discussionMatch) {
         return await handleGetDiscussion(env, request, decodeURIComponent(discussionMatch[1]));
+      }
+      const workerMemoryMatch = path.match(/^\/api\/workers\/([^/]+)\/memory$/);
+      if (request.method === "GET" && workerMemoryMatch) {
+        return await handleGetWorkerMemory(
+          env,
+          request,
+          decodeURIComponent(workerMemoryMatch[1])
+        );
       }
       if (request.method === "GET" && path === "/api/memory") {
         return await handleGetMemory(env, request);
